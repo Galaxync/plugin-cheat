@@ -34,6 +34,27 @@ Please read [How to use](https://wiki.valth.run/getting-started/) carefully and 
 Please follow this guide to get started:  
 https://wiki.valth.run/getting-started/
 
+## Runtime Offsets
+
+The controller has built-in offsets for the version listed in
+`pubg/src/schema/offsets.txt`. You can override the runtime offsets without
+rebuilding by pointing `VT_PUBG_OFFSETS_PATH` at a JSON offsets file:
+
+```powershell
+$env:VT_PUBG_OFFSETS_PATH="C:\path\to\offsets.generated.json"
+cargo run --release -p pubg_controller
+```
+
+Generate a JSON file from `pubg/src/schema/offsets.txt` with:
+
+```bash
+python scripts/update_offsets.py --write-json
+```
+
+This writes `pubg/src/schema/offsets.generated.json` by default. The JSON
+configuration is loaded once at startup; restart the controller after changing
+offset files.
+
 ## Radar Interface
 
 The application now includes a real-time radar interface with the following controls:

@@ -1,7 +1,10 @@
 use std::ops::Deref;
 
 use anyhow::Context;
-use raw_struct::Reference;
+use raw_struct::{
+    FromMemoryView,
+    Reference,
+};
 use utils_state::{
     State,
     StateCacheType,
@@ -9,15 +12,13 @@ use utils_state::{
 };
 
 use crate::{
-    schema::{
-        Entry,
-        UWorld,
-        ENTRY_OFFSET,
-    },
+    schema::UWorld,
     state::StateDecrypt,
+    EncryptedPtr64,
     Module,
     StatePubgHandle,
     StatePubgMemory,
+    StatePubgOffsets,
 };
 
 pub struct StateWorld(Reference<dyn UWorld>);
@@ -28,13 +29,15 @@ impl State for StateWorld {
         let handle = states.resolve::<StatePubgHandle>(())?;
         let memory = states.resolve::<StatePubgMemory>(())?;
         let decrypt = states.resolve::<StateDecrypt>(())?;
+        let offsets = states.resolve::<StatePubgOffsets>(())?;
 
-        let base_address = handle.memory_address(Module::Game, 0x0)?;
-        let entry = Reference::<dyn Entry>::new(memory.clone(), base_address + ENTRY_OFFSET);
-        let u_world = entry
-            .u_world()?
+        let entry_address = handle.memory_address(Module::Game, offsets.entry_offset)?;
+        let u_world_ptr = EncryptedPtr64::<dyn UWorld>::read_object(memory.view(), entry_address)
+            .map_err(|err| anyhow::anyhow!("{}", err))
+            .context("read GWorld encrypted pointer")?;
+        let u_world = u_world_ptr
             .value_reference(memory.view_arc(), &decrypt)
-            .context("UWorld nullptr")?;
+            .context("decrypted UWorld pointer is null")?;
 
         Ok(Self(u_world))
     }

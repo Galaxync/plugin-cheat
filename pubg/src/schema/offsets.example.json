@@ -1,0 +1,52 @@
+{
+  "target_version": "37.2.1.85",
+  "offsets": {
+    "XenuineDecrypt": "0x0F2F5F28",
+    "GWorld": "0x10910A98",
+    "Names": "0x10B56A90",
+    "ElementsPerChunk": "0x41BC",
+
+    "GameInstance": "0x0868",
+    "LocalPlayers": "0x00F0",
+    "Actors": "0x01E0",
+    "ComponentLocation": "0x02F0",
+    "CurrentLevel": "0x0110",
+    "PlayerController": "0x0030",
+    "PlayerCameraManager": "0x04C0",
+    "CameraPos": "0x1014",
+    "CameraRot": "0x15A0",
+    "RootComponent": "0x0028",
+    "Mesh": "0x0480",
+    "LastTeamNum": "0x1CA0",
+    "bAlwaysCreatePhysicsState": "0x0488",
+    "offset": "0x0010",
+
+    "Health": "0x0980",
+    "Health0": "0x0350",
+    "Health1": "0x0970",
+    "Health2": "0x0A40",
+    "Health3": "0x0994",
+    "Health4": "0x0980",
+    "Health5": "0x0995",
+    "Health6": "0x0990",
+
+    "HealthXorKeys": [
+      "0xCEC7A59A",
+      "0x9B63B2F1",
+      "0xCAF395BD",
+      "0xF138486B",
+      "0xEC911D0A",
+      "0x23DDA8D3",
+      "0x09456BC8",
+      "0xBD39B321",
+      "0x0BA87A58",
+      "0xA8EFF187",
+      "0xE275E4B3",
+      "0x9F8ADBF0",
+      "0xBDEC34D5",
+      "0xF1936B07",
+      "0x6B099E38",
+      "0xE7D22A2B"
+    ]
+  }
+}

@@ -99,6 +99,9 @@ pub struct ACharacter {
     #[field(offset = 0x0480)]
     pub mesh: Ptr64<dyn USkeletalMeshComponent>,
 
+    // Health fields are named after the upstream offsets file. PUBG stores
+    // health through several guard/encryption fields; StatePlayerInfo contains
+    // the readable interpretation and runtime-offset access path.
     #[field(offset = 0x0350)]
     pub health_flag: u8,
 

@@ -15,12 +15,10 @@ use crate::{
     },
     state::StateDecrypt,
     Module,
+    PubgOffsets,
     StatePubgHandle,
     StatePubgMemory,
 };
-
-pub const G_NAMES_OFFSET: u64 = 0x10B56A90; // Names
-pub const ELEMENTS_PER_CHUNK: u64 = 0x41BC; // ElementsPerChunk
 
 pub struct StateGNameCache {
     cache: HashMap<u32, String>,
@@ -53,6 +51,7 @@ impl StateGNameCache {
         decrypt: &StateDecrypt,
         pubg_handle: &StatePubgHandle,
         memory: &StatePubgMemory,
+        offsets: &PubgOffsets,
         id: u32,
     ) -> anyhow::Result<String> {
         let decrypted_id = StateDecrypt::decrypt_c_index(id);
@@ -72,26 +71,37 @@ impl StateGNameCache {
                     decrypt.decrypt(
                         u64::read_object(
                             memory.view(),
-                            pubg_handle.memory_address(Module::Game, G_NAMES_OFFSET)?,
+                            pubg_handle.memory_address(Module::Game, offsets.g_names_offset)?,
                         )
-                        .map_err(|err| anyhow::anyhow!("{}", err))?,
+                        .map_err(|err| anyhow::anyhow!("{}", err))
+                        .context("read encrypted GNames root pointer")?,
                     ),
                 )
-                .map_err(|err| anyhow::anyhow!("{}", err))?,
+                .map_err(|err| anyhow::anyhow!("{}", err))
+                .context("read encrypted GNames table pointer")?,
             );
+            if g_names_address == 0 {
+                anyhow::bail!("decrypted GNames table pointer is null");
+            }
             let f_name_ptr = u64::read_object(
                 memory.view(),
-                g_names_address + ((decrypted_id as u64) / ELEMENTS_PER_CHUNK) * 8,
+                g_names_address + ((decrypted_id as u64) / offsets.elements_per_chunk) * 8,
             )
-            .map_err(|err| anyhow::anyhow!("{}", err))? as u64;
+            .map_err(|err| anyhow::anyhow!("{}", err))
+            .with_context(|| format!("read FName chunk pointer for id {}", decrypted_id))?
+                as u64;
+            if f_name_ptr == 0 {
+                anyhow::bail!("FName chunk pointer is null for id {}", decrypted_id);
+            }
             let f_name = PtrCStr::read_object(
                 memory.view(),
-                f_name_ptr + ((decrypted_id as u64) % ELEMENTS_PER_CHUNK) * 8,
+                f_name_ptr + ((decrypted_id as u64) % offsets.elements_per_chunk) * 8,
             )
-            .map_err(|err| anyhow::anyhow!("{}", err))?;
+            .map_err(|err| anyhow::anyhow!("{}", err))
+            .with_context(|| format!("read FName entry pointer for id {}", decrypted_id))?;
             let name = f_name
                 .read_string(memory.view(), 0x10)?
-                .context("f_name nullptr")?;
+                .with_context(|| format!("FName string pointer is null for id {}", decrypted_id))?;
 
             self.insert(decrypted_id, name.clone());
             Ok(name)

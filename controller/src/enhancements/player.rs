@@ -3,7 +3,7 @@ use pubg::{
     schema::{
         AActor,
         ACharacter,
-        APawn,
+        USceneComponent,
     },
     state::{
         StateActorLists,
@@ -13,13 +13,20 @@ use pubg::{
         StatePlayerInfo,
         StatePlayerInfoParams,
     },
+    EncryptedPtr64,
     StatePubgHandle,
     StatePubgMemory,
+    StatePubgOffsets,
 };
-use raw_struct::builtins::Ptr64;
+use raw_struct::{
+    builtins::Ptr64,
+    FromMemoryView,
+};
 use utils_state::StateRegistry;
 
 use super::Enhancement;
+
+const MAX_PLAYER_COLLECT_WARNINGS: usize = 5;
 
 pub struct PlayerSpyer {}
 
@@ -35,39 +42,126 @@ impl PlayerSpyer {
         let mut gname_cache = states.resolve_mut::<StateGNameCache>(())?;
         let memory = states.resolve::<StatePubgMemory>(())?;
         let local_player_info = states.resolve::<StateLocalPlayerInfo>(())?;
+        let offsets = states.resolve::<StatePubgOffsets>(())?;
 
+        let mut skipped_player_errors = 0usize;
         for (_actor_address, actor_ptr) in actor_list.iter() {
             if actor_ptr.is_null() {
                 continue;
             }
 
-            let actor = actor_ptr
-                .value_reference(memory.view_arc())
-                .context("actor nullptr")?;
+            let actor = match actor_ptr.value_reference(memory.view_arc()) {
+                Some(actor) => actor,
+                None => continue,
+            };
 
-            let name = gname_cache.get_gname_by_id(&decrypt, &pubg_handle, &memory, actor.id()?)?;
+            let actor_id =
+                match u32::read_object(memory.view(), actor.reference_address() + offsets.actor_id)
+                    .map_err(|err| anyhow::anyhow!("{}", err))
+                    .context("read actor id")
+                {
+                    Ok(actor_id) => actor_id,
+                    Err(err) => {
+                        skipped_player_errors += 1;
+                        if skipped_player_errors <= MAX_PLAYER_COLLECT_WARNINGS {
+                            log::debug!("Skipping player with unreadable actor id: {:#}", err);
+                        }
+                        continue;
+                    }
+                };
+
+            let name = match gname_cache.get_gname_by_id(
+                &decrypt,
+                &pubg_handle,
+                &memory,
+                offsets.values(),
+                actor_id,
+            ) {
+                Ok(name) => name,
+                Err(err) => {
+                    skipped_player_errors += 1;
+                    if skipped_player_errors <= MAX_PLAYER_COLLECT_WARNINGS {
+                        log::debug!(
+                            "Skipping player {} with unresolved name: {:#}",
+                            actor_id,
+                            err
+                        );
+                    }
+                    continue;
+                }
+            };
 
             if name != "PlayerFemale_A_C" && name != "PlayerMale_A_C" {
                 continue;
             }
 
-            let root_component = match actor
-                .root_component()?
-                .value_reference(memory.view_arc(), &decrypt)
+            let root_component_ptr = EncryptedPtr64::<dyn USceneComponent>::read_object(
+                memory.view(),
+                actor.reference_address() + offsets.root_component,
+            )
+            .map_err(|err| anyhow::anyhow!("{}", err))
+            .context("read actor root component encrypted pointer");
+            let root_component_ptr = match root_component_ptr {
+                Ok(root_component_ptr) => root_component_ptr,
+                Err(err) => {
+                    skipped_player_errors += 1;
+                    if skipped_player_errors <= MAX_PLAYER_COLLECT_WARNINGS {
+                        log::debug!(
+                            "Skipping player {} with unreadable root component: {:#}",
+                            actor_id,
+                            err
+                        );
+                    }
+                    continue;
+                }
+            };
+            let root_component =
+                match root_component_ptr.value_reference(memory.view_arc(), &decrypt) {
+                    Some(root_component) => root_component,
+                    None => {
+                        continue;
+                    }
+                };
+
+            let character = actor.cast::<dyn ACharacter>();
+            let team_id = match u32::read_object(
+                memory.view(),
+                character.reference_address() + offsets.last_team_num,
+            )
+            .map_err(|err| anyhow::anyhow!("{}", err))
+            .context("read character team id")
             {
-                Some(root_component) => root_component,
-                None => {
+                Ok(team_id) => team_id,
+                Err(err) => {
+                    skipped_player_errors += 1;
+                    if skipped_player_errors <= MAX_PLAYER_COLLECT_WARNINGS {
+                        log::debug!(
+                            "Skipping player {} with unreadable team id: {:#}",
+                            actor_id,
+                            err
+                        );
+                    }
                     continue;
                 }
             };
 
-            let character = actor.cast::<dyn ACharacter>();
-            let team_id = character.last_team_num()?;
-
-            let player_info = states.resolve::<StatePlayerInfo>(StatePlayerInfoParams {
+            let player_info = match states.resolve::<StatePlayerInfo>(StatePlayerInfoParams {
                 character,
                 root_component,
-            })?;
+            }) {
+                Ok(player_info) => player_info,
+                Err(err) => {
+                    skipped_player_errors += 1;
+                    if skipped_player_errors <= MAX_PLAYER_COLLECT_WARNINGS {
+                        log::debug!(
+                            "Skipping player {} with unreadable state: {:#}",
+                            actor_id,
+                            err
+                        );
+                    }
+                    continue;
+                }
+            };
 
             if player_info.physics_state == 4 {
                 continue;
@@ -111,6 +205,12 @@ impl PlayerSpyer {
 
             players_data.push((player_info.clone(), distance_in_meters, team_id, angle_diff));
         }
+        if skipped_player_errors > MAX_PLAYER_COLLECT_WARNINGS {
+            log::debug!(
+                "Skipped {} player candidates with read errors while collecting",
+                skipped_player_errors
+            );
+        }
         Ok(())
     }
 }
@@ -131,12 +231,15 @@ impl Enhancement for PlayerSpyer {
             return Ok(());
         }
 
-        players_data.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        players_data.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        let first_team = players_data[0].2;
-        players_data.retain(|x| x.2 != first_team);
-
-        players_data.dedup_by(|a, b| a.1 == b.1);
+        // Identify the local player: after sorting by distance, the closest player
+        // to the camera should be the local player (typically < 10m in TPP/FPP).
+        // Use that team ID to filter out self and all teammates.
+        if !players_data.is_empty() && players_data[0].1 < 10.0 {
+            let local_team = players_data[0].2;
+            players_data.retain(|x| x.2 != local_team);
+        }
 
         // Prepare radar frame points (keep logs as well)
         let mut radar_points: Vec<utils_console::RadarPoint> = Vec::new();

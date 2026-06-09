@@ -180,6 +180,8 @@ fn app_logic_thread(
 
     let mut update_fail_count = 0;
     let mut update_timeout: Option<(Instant, Duration)> = None;
+    let mut last_update_error: Option<String> = None;
+    let mut repeated_update_errors = 0usize;
 
     loop {
         if let Some((timeout, target)) = &update_timeout {
@@ -199,15 +201,40 @@ fn app_logic_thread(
         }
 
         if let Err(err) = app.borrow_mut().update() {
-            log::error!("App update failed: {:#}", err);
+            let error_text = format!("{:#}", err);
+            if last_update_error.as_deref() == Some(error_text.as_str()) {
+                repeated_update_errors += 1;
+                if repeated_update_errors == 1 {
+                    log::warn!("Repeated app update failure; suppressing duplicate errors.");
+                }
+            } else {
+                if repeated_update_errors > 0 {
+                    log::warn!(
+                        "Previous app update error repeated {} additional times.",
+                        repeated_update_errors
+                    );
+                }
+                log::error!("App update failed: {}", error_text);
+                last_update_error = Some(error_text);
+                repeated_update_errors = 0;
+            }
             if update_fail_count >= 10 {
                 log::error!("Failed to update app for 10 times. Waiting for 1 second.");
+                let _ = radar_sender.send(utils_console::RadarFrame::default());
                 update_timeout = Some((Instant::now(), Duration::from_secs(1)));
                 update_fail_count = 0;
             } else {
                 update_fail_count += 1;
             }
         } else {
+            if repeated_update_errors > 0 {
+                log::warn!(
+                    "Previous app update error repeated {} additional times.",
+                    repeated_update_errors
+                );
+            }
+            last_update_error = None;
+            repeated_update_errors = 0;
             update_fail_count = 0;
         }
 

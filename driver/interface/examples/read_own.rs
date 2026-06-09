@@ -1,7 +1,10 @@
 use std::mem;
 
 use rand::Rng;
-use valthrun_driver_interface::DriverInterface;
+use valthrun_driver_interface::{
+    DirectoryTableType,
+    DriverInterface,
+};
 
 fn read_heap_buffer(interface: &DriverInterface) -> anyhow::Result<()> {
     let mut buffer = Vec::with_capacity(10_000);
@@ -13,7 +16,12 @@ fn read_heap_buffer(interface: &DriverInterface) -> anyhow::Result<()> {
 
     let mut read_buffer = Vec::new();
     read_buffer.resize(buffer.len(), 0usize);
-    interface.read_slice::<usize>(std::process::id(), buffer.as_ptr() as u64, &mut read_buffer)?;
+    interface.read_slice::<usize>(
+        std::process::id(),
+        DirectoryTableType::Default,
+        buffer.as_ptr() as u64,
+        &mut read_buffer,
+    )?;
 
     if buffer == read_buffer {
         println!("Read head buffer successfull");
@@ -30,7 +38,11 @@ pub fn main() -> anyhow::Result<()> {
     let interface = DriverInterface::create_from_env()?;
 
     let target_value = 0x42u64;
-    let read_value = interface.read::<u64>(std::process::id(), &target_value as *const _ as u64);
+    let read_value = interface.read::<u64>(
+        std::process::id(),
+        DirectoryTableType::Default,
+        &target_value as *const _ as u64,
+    );
 
     println!("Read result: {:X?}", read_value);
     read_heap_buffer(&interface)?;
@@ -45,6 +57,7 @@ pub fn main() -> anyhow::Result<()> {
         dst_buffer.resize(src_buffer.len(), 0);
         let result = interface.read_slice(
             own_process_id,
+            DirectoryTableType::Default,
             src_buffer.as_ptr() as u64,
             dst_buffer.as_mut_slice(),
         );

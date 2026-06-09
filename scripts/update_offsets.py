@@ -4,6 +4,7 @@ Update PUBG offsets in the Rust project from pubg/src/schema/offsets.txt.
 
 Usage:
   python scripts/update_offsets.py [--workspace E:\\Programming\\Valthrun_PUBG]
+  python scripts/update_offsets.py --write-json
 
 If --workspace is omitted, the current working directory is used.
 
@@ -17,13 +18,16 @@ Writes files only if actual changes are needed.
 """
 
 import argparse
+import json
 import pathlib
 import re
 import sys
+import unittest
 from typing import Dict, List, Tuple
 
 
 OFFSETS_TXT_REL = pathlib.Path("pubg/src/schema/offsets.txt")
+OFFSETS_JSON_REL = pathlib.Path("pubg/src/schema/offsets.generated.json")
 
 # Files to process
 FILES_WITH_TRAILING_COMMENT_CONSTS = [
@@ -36,12 +40,46 @@ FILES_WITH_TRAILING_COMMENT_CONSTS = [
 PLAYER_RS = pathlib.Path("pubg/src/state/player.rs")
 CLIENT_RS = pathlib.Path("pubg/src/schema/client.rs")
 
+RUNTIME_OFFSET_KEYS = [
+    "XenuineDecrypt",
+    "GWorld",
+    "Names",
+    "ElementsPerChunk",
+    "GameInstance",
+    "LocalPlayers",
+    "Actors",
+    "ComponentLocation",
+    "CurrentLevel",
+    "PlayerController",
+    "PlayerCameraManager",
+    "CameraPos",
+    "CameraRot",
+    "RootComponent",
+    "Mesh",
+    "LastTeamNum",
+    "bAlwaysCreatePhysicsState",
+    "offset",
+    "Health",
+    "Health0",
+    "Health1",
+    "Health2",
+    "Health3",
+    "Health4",
+    "Health5",
+    "Health6",
+]
+
 
 def read_text(p: pathlib.Path) -> str:
     return p.read_text(encoding="utf-8")
 
 
 def write_text_if_changed(p: pathlib.Path, new_text: str) -> bool:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.exists():
+        p.write_text(new_text, encoding="utf-8")
+        return True
+
     old = read_text(p)
     if old == new_text:
         return False
@@ -72,11 +110,42 @@ def parse_offsets(offsets_txt: str) -> Dict[str, int]:
     return result
 
 
+def parse_target_version(offsets_txt: str) -> str:
+    pattern = re.compile(r"^\s*//\s*Version\s+(.+?)\s*$", re.IGNORECASE)
+    for line in offsets_txt.splitlines():
+        m = pattern.match(line)
+        if m:
+            return m.group(1)
+    return "unknown"
+
+
 def fmt_hex(val: int, width: int = 0) -> str:
     # Use uppercase hex like 0x10FE9A98. Width is best-effort; if not provided, no zero-padding.
     if width > 0:
         return f"0x{val:0{width}X}"
     return f"0x{val:X}"
+
+
+def build_runtime_offsets_json(offsets: Dict[str, int], target_version: str) -> str:
+    missing = [key for key in RUNTIME_OFFSET_KEYS if key not in offsets]
+    missing.extend(
+        key for key in (f"HealthXorKeys{i}" for i in range(16)) if key not in offsets
+    )
+    if missing:
+        raise ValueError(f"missing required offsets for JSON output: {', '.join(missing)}")
+
+    payload = {
+        "target_version": target_version,
+        "offsets": {
+            key: fmt_hex(offsets[key], 8 if offsets[key] <= 0xFFFFFFFF else 0)
+            for key in RUNTIME_OFFSET_KEYS
+        },
+    }
+    payload["offsets"]["HealthXorKeys"] = [
+        fmt_hex(offsets[f"HealthXorKeys{i}"], 8) for i in range(16)
+    ]
+
+    return json.dumps(payload, indent=2) + "\n"
 
 
 def update_constants_with_trailing_comments(src: str, offsets: Dict[str, int]) -> str:
@@ -299,7 +368,27 @@ def update_client_rs_struct_sizes(src: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Update PUBG offsets from offsets.txt")
     parser.add_argument("--workspace", type=str, default=str(pathlib.Path.cwd()), help="Project root directory")
+    parser.add_argument(
+        "--write-json",
+        action="store_true",
+        help="also generate a runtime JSON offsets file from offsets.txt",
+    )
+    parser.add_argument(
+        "--json-output",
+        type=str,
+        default=str(OFFSETS_JSON_REL),
+        help="runtime JSON output path, relative to workspace unless absolute",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="run script unit tests and exit",
+    )
     args = parser.parse_args()
+    if args.self_test:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(UpdateOffsetsTests)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if result.wasSuccessful() else 1
 
     root = pathlib.Path(args.workspace)
     offsets_txt_path = root / OFFSETS_TXT_REL
@@ -307,10 +396,12 @@ def main() -> int:
         print(f"ERROR: Offsets file not found: {offsets_txt_path}", file=sys.stderr)
         return 1
 
-    offsets = parse_offsets(read_text(offsets_txt_path))
+    offsets_txt = read_text(offsets_txt_path)
+    offsets = parse_offsets(offsets_txt)
     if not offsets:
         print("ERROR: No offsets parsed from offsets.txt", file=sys.stderr)
         return 1
+    target_version = parse_target_version(offsets_txt)
 
     changed_files: List[pathlib.Path] = []
 
@@ -339,6 +430,22 @@ def main() -> int:
         if write_text_if_changed(p_client, new_src):
             changed_files.append(CLIENT_RS)
 
+    # 4) Optionally generate runtime JSON config for VT_PUBG_OFFSETS_PATH
+    if args.write_json:
+        json_output = pathlib.Path(args.json_output)
+        if not json_output.is_absolute():
+            json_output = root / json_output
+        try:
+            json_src = build_runtime_offsets_json(offsets, target_version)
+        except ValueError as err:
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        if write_text_if_changed(json_output, json_src):
+            try:
+                changed_files.append(json_output.relative_to(root))
+            except ValueError:
+                changed_files.append(json_output)
+
     if changed_files:
         print("Updated:")
         for rel in changed_files:
@@ -349,7 +456,66 @@ def main() -> int:
     return 0
 
 
+class UpdateOffsetsTests(unittest.TestCase):
+    SAMPLE_OFFSETS = """
+//Version test
+constexpr uint64_t XenuineDecrypt = 0x1000;
+constexpr uint64_t GWorld = 0x2000;
+constexpr uint64_t Names = 0x3000;
+constexpr uint64_t ElementsPerChunk = 0x40;
+constexpr uint64_t GameInstance = 0x868;
+constexpr uint64_t LocalPlayers = 0xF0;
+constexpr uint64_t Actors = 0x1E0;
+constexpr uint64_t ComponentLocation = 0x2F0;
+constexpr uint64_t CurrentLevel = 0x110;
+constexpr uint64_t PlayerController = 0x30;
+constexpr uint64_t PlayerCameraManager = 0x4C0;
+constexpr uint64_t CameraPos = 0x1014;
+constexpr uint64_t CameraRot = 0x15A0;
+constexpr uint64_t RootComponent = 0x28;
+constexpr uint64_t Mesh = 0x480;
+constexpr uint64_t Health = 0x980;
+constexpr uint64_t LastTeamNum = 0x1CA0;
+constexpr uint64_t bAlwaysCreatePhysicsState = 0x488;
+constexpr uint64_t Health0 = 0x350;
+constexpr uint64_t Health1 = 0x970;
+constexpr uint64_t Health2 = 0xA40;
+constexpr uint64_t Health3 = 0x994;
+constexpr uint64_t Health4 = 0x980;
+constexpr uint64_t Health5 = 0x995;
+constexpr uint64_t Health6 = 0x990;
+constexpr uint64_t offset = 0x10;
+constexpr uint64_t HealthXorKeys0 = 0x1;
+constexpr uint64_t HealthXorKeys1 = 0x2;
+constexpr uint64_t HealthXorKeys2 = 0x3;
+constexpr uint64_t HealthXorKeys3 = 0x4;
+constexpr uint64_t HealthXorKeys4 = 0x5;
+constexpr uint64_t HealthXorKeys5 = 0x6;
+constexpr uint64_t HealthXorKeys6 = 0x7;
+constexpr uint64_t HealthXorKeys7 = 0x8;
+constexpr uint64_t HealthXorKeys8 = 0x9;
+constexpr uint64_t HealthXorKeys9 = 0xA;
+constexpr uint64_t HealthXorKeys10 = 0xB;
+constexpr uint64_t HealthXorKeys11 = 0xC;
+constexpr uint64_t HealthXorKeys12 = 0xD;
+constexpr uint64_t HealthXorKeys13 = 0xE;
+constexpr uint64_t HealthXorKeys14 = 0xF;
+constexpr uint64_t HealthXorKeys15 = 0x10;
+"""
+
+    def test_build_runtime_offsets_json(self) -> None:
+        offsets = parse_offsets(self.SAMPLE_OFFSETS)
+        payload = json.loads(build_runtime_offsets_json(offsets, parse_target_version(self.SAMPLE_OFFSETS)))
+
+        self.assertEqual(payload["target_version"], "test")
+        self.assertEqual(payload["offsets"]["GWorld"], "0x00002000")
+        self.assertEqual(payload["offsets"]["HealthXorKeys"][15], "0x00000010")
+
+    def test_build_runtime_offsets_json_rejects_missing_keys(self) -> None:
+        offsets = parse_offsets("constexpr uint64_t GWorld = 0x2000;")
+        with self.assertRaises(ValueError):
+            build_runtime_offsets_json(offsets, "test")
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
-
-

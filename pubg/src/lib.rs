@@ -1,8 +1,8 @@
-#![feature(array_try_from_fn)]
-#![feature(sync_unsafe_cell)]
-
 mod handle;
 pub use handle::*;
+
+mod config;
+pub use config::*;
 
 mod signature;
 pub use signature::*;
